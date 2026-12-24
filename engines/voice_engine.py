@@ -4,10 +4,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-# One locked narrator per language. Extend this dict as you add real Piper voices.
+# One locked narrator per language. Extend this dict as Piper models are added.
 VOICE_MAP = {
     "en": "en_US-norman-medium",
-    # "sw": "sw_KE-someone-medium",  # add when the Piper Swahili model is installed
+    # "sw": "sw_KE-...",  # add when the Piper Swahili model is installed
 }
 DEFAULT_LANGUAGE = "en"
 VOICE_DIR = os.environ.get("PIPER_VOICE_DIR", "/app/voices")
