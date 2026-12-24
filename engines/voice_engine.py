@@ -4,13 +4,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-VOICES = {"en": "en_US-ljspeech-medium", "sw": "sw_CD-lanfrica-medium"}
+VOICE = "en_US-norman-medium"
 VOICE_DIR = os.environ.get("PIPER_VOICE_DIR", "/app/voices")
 
 
 class VoiceEngine:
     def __init__(self, rate=155, voice=None):
-        self.voice = VOICES.get(voice or "en", VOICES["en"])
+        # One locked narrator: rate and voice are ignored.
+        self.voice = VOICE
 
     def synthesize(self, text, output_path):
         if not text.strip():
