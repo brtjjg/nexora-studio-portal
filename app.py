@@ -1,4 +1,10 @@
-"""Nexora Studio API — one Flask app that serves the UI's API and the rendered videos."""
+"""Nexora Studio — single Flask app serving the UI, API and rendered videos.
+
+Deployed at: https://nexora-api-sskg.onrender.com
+  /                    → index.html
+  /api/...             → JSON API (auth, dashboard, productions, courses, generate)
+  /uploads/videos/...  → rendered MP4 / PNG media
+"""
 import os
 import secrets
 from functools import wraps
@@ -13,18 +19,25 @@ from google.oauth2 import id_token
 from core.orchestrator import ProductionCore
 
 # --------------------------------------------------------------------------- config
+APP_DIR = Path(__file__).parent.resolve()
+
 DATABASE_URL      = os.environ["DATABASE_URL"]
 GOOGLE_CLIENT_ID  = os.environ.get(
     "GOOGLE_CLIENT_ID",
     "243689444748-tm3cu1e9jg9j3tf8i2h2f0cgnpgsr239.apps.googleusercontent.com",
 )
-ADMIN_EMAILS      = {e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "").split(",") if e.strip()}
+ADMIN_EMAILS      = {
+    e.strip().lower()
+    for e in os.environ.get("ADMIN_EMAILS", "").split(",")
+    if e.strip()
+}
 STUDIO_OUTPUT_DIR = os.environ.get("STUDIO_OUTPUT_DIR", "uploads/videos")
-CORS_ORIGIN       = os.environ.get("CORS_ORIGIN", "http://localhost:3000")
 COOKIE_SECURE     = os.environ.get("COOKIE_SECURE", "true").lower() == "true"
-COOKIE_SAMESITE   = os.environ.get("COOKIE_SAMESITE", "None")
+COOKIE_SAMESITE   = os.environ.get("COOKIE_SAMESITE", "Lax")
+SESSION_COOKIE    = "studio_session"
+SESSION_DAYS      = 7
 
-app = Flask(__name__)
+app = Flask(__name__, static_folder=None)
 
 
 # --------------------------------------------------------------------------- db
@@ -35,38 +48,23 @@ def get_db():
 
 
 @app.teardown_appcontext
-def close_db(exc):
+def _close_db(_exc):
     db = g.pop("db", None)
     if db is not None:
         db.close()
 
 
-# --------------------------------------------------------------------------- CORS
-@app.after_request
-def add_cors(response):
-    origin = request.headers.get("Origin", "")
-    if origin and (CORS_ORIGIN == "*" or origin == CORS_ORIGIN):
-        response.headers["Access-Control-Allow-Origin"] = origin
-        response.headers["Access-Control-Allow-Credentials"] = "true"
-        response.headers["Access-Control-Allow-Headers"] = "Content-Type"
-        response.headers["Access-Control-Allow-Methods"] = "GET,POST,DELETE,OPTIONS"
-    return response
-
-
-@app.before_request
-def handle_preflight():
-    if request.method == "OPTIONS":
-        return make_response("", 204)
-
-
-# --------------------------------------------------------------------------- auth
+# --------------------------------------------------------------------------- auth helpers
 def current_admin():
-    token = request.cookies.get("studio_session")
+    token = request.cookies.get(SESSION_COOKIE)
     if not token:
         return None
     db = get_db()
     with db.cursor() as cur:
-        cur.execute("SELECT email FROM sessions WHERE token=%s AND expires_at > NOW()", (token,))
+        cur.execute(
+            "SELECT email FROM sessions WHERE token=%s AND expires_at > NOW()",
+            (token,),
+        )
         row = cur.fetchone()
         return row[0] if row else None
 
@@ -82,6 +80,18 @@ def require_admin(fn):
     return wrapper
 
 
+# --------------------------------------------------------------------------- frontend
+@app.get("/")
+def index():
+    return send_from_directory(APP_DIR, "index.html")
+
+
+@app.get("/healthz")
+def healthz():
+    return "ok", 200
+
+
+# --------------------------------------------------------------------------- auth routes
 @app.post("/api/auth/google")
 def auth_google():
     payload = request.get_json(silent=True) or {}
@@ -97,6 +107,8 @@ def auth_google():
         return jsonify({"error": f"Invalid token: {exc}"}), 401
 
     email = (info.get("email") or "").lower()
+    if not email:
+        return jsonify({"error": "Token had no email"}), 401
     if ADMIN_EMAILS and email not in ADMIN_EMAILS:
         return jsonify({"error": "Not an admin"}), 403
 
@@ -105,21 +117,42 @@ def auth_google():
     with db.cursor() as cur:
         cur.execute(
             "INSERT INTO sessions (token, email, expires_at) "
-            "VALUES (%s, %s, NOW() + INTERVAL '7 days')",
-            (token, email),
+            "VALUES (%s, %s, NOW() + INTERVAL '%s days')",
+            (token, email, SESSION_DAYS),
         )
     db.commit()
 
     resp = jsonify({"ok": True, "email": email})
     resp.set_cookie(
-        "studio_session", token,
-        httponly=True, secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE,
-        max_age=7 * 24 * 3600,
+        SESSION_COOKIE, token,
+        httponly=True, secure=COOKIE_SECURE,
+        samesite=COOKIE_SAMESITE, max_age=SESSION_DAYS * 24 * 3600,
     )
     return resp
 
 
-# --------------------------------------------------------------------------- dashboard + list
+@app.get("/api/auth/me")
+def auth_me():
+    email = current_admin()
+    if not email:
+        return jsonify({"error": "Unauthorized"}), 401
+    return jsonify({"email": email})
+
+
+@app.post("/api/auth/logout")
+def auth_logout():
+    token = request.cookies.get(SESSION_COOKIE)
+    if token:
+        db = get_db()
+        with db.cursor() as cur:
+            cur.execute("DELETE FROM sessions WHERE token=%s", (token,))
+        db.commit()
+    resp = jsonify({"ok": True})
+    resp.delete_cookie(SESSION_COOKIE)
+    return resp
+
+
+# --------------------------------------------------------------------------- dashboard
 @app.get("/api/studio/dashboard")
 @require_admin
 def dashboard():
@@ -138,6 +171,7 @@ def dashboard():
     })
 
 
+# --------------------------------------------------------------------------- productions
 @app.get("/api/studio/productions")
 @require_admin
 def productions_list():
@@ -145,19 +179,17 @@ def productions_list():
     with db.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(
             "SELECT id, title, status, video_path, created_at "
-            "FROM studio_projects ORDER BY created_at DESC LIMIT 100"
+            "FROM studio_projects ORDER BY created_at DESC LIMIT 200"
         )
         rows = cur.fetchall()
-    items = [
-        {
-            "id":         str(r["id"]),
-            "title":      r["title"],
-            "status":     r["status"],
-            "video_url":  f"/uploads/videos/{r['id']}/final_video.mp4" if r["video_path"] else None,
-            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
-        }
-        for r in rows
-    ]
+    items = [{
+        "id":         str(r["id"]),
+        "title":      r["title"],
+        "status":     r["status"],
+        "video_url":  f"/uploads/videos/{r['id']}/final_video.mp4"
+                      if r["video_path"] else None,
+        "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+    } for r in rows]
     return jsonify({"items": items})
 
 
@@ -178,8 +210,9 @@ def production_detail(project_id):
         "id":        str(row["id"]),
         "title":     row["title"],
         "status":    row["status"],
-        "video_url": f"/uploads/videos/{row['id']}/final_video.mp4" if row["video_path"] else None,
-        "notes":     row["notes"],
+        "video_url": f"/uploads/videos/{row['id']}/final_video.mp4"
+                     if row["video_path"] else None,
+        "notes":     row["notes"] or "",
     }})
 
 
@@ -187,10 +220,9 @@ def production_detail(project_id):
 @app.post("/api/studio/generate/<lesson_id>")
 @require_admin
 def generate(lesson_id):
-    payload  = request.get_json(silent=True) or {}
+    payload   = request.get_json(silent=True) or {}
     raw_voice = str(payload.get("voice", "en")).lower()
-    # Accept both "en" and legacy "en-US-AriaNeural" / "sw-KE-ZuriNeural"
-    language = "sw" if raw_voice.startswith("sw") else "en"
+    language  = "sw" if raw_voice.startswith("sw") else "en"
 
     db = get_db()
     with db.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
@@ -213,14 +245,13 @@ def generate(lesson_id):
         app.logger.exception("Generation failed")
         return jsonify({"error": str(exc)}), 500
 
-    # Persist script + language so the review modal can show them.
     with db.cursor() as cur:
         cur.execute(
             "UPDATE studio_projects SET notes=%s, language=%s WHERE id=%s",
             (course["notes"], language, project_id),
         )
     db.commit()
-    return jsonify({"project_id": project_id, "status": "rendering"})
+    return jsonify({"project_id": project_id, "status": "ready"})
 
 
 @app.post("/api/studio/approve/<project_id>")
@@ -262,12 +293,7 @@ def courses_list():
     return jsonify({"courses": [{"id": str(r[0]), "title": r[1]} for r in rows]})
 
 
-# --------------------------------------------------------------------------- health + static media
-@app.get("/api/health")
-def health():
-    return jsonify({"ok": True})
-
-
+# --------------------------------------------------------------------------- media (videos / manifest)
 @app.get("/uploads/videos/<path:subpath>")
 def serve_media(subpath):
     root   = Path(STUDIO_OUTPUT_DIR).resolve()
@@ -277,6 +303,12 @@ def serve_media(subpath):
     if not target.exists():
         return jsonify({"error": "Not found"}), 404
     return send_from_directory(root, subpath)
+
+
+# --------------------------------------------------------------------------- health
+@app.get("/api/health")
+def health():
+    return jsonify({"ok": True})
 
 
 if __name__ == "__main__":
