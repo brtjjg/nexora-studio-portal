@@ -57,6 +57,12 @@ def receive_lesson():
 def serve_video(filename):
     return send_from_directory(UPLOADS_DIR, filename, as_attachment=False)
 
+@app.get('/latest')
+def latest_video():
+    videos = sorted(UPLOADS_DIR.glob('*/final_video.mp4'), key=lambda p: p.stat().st_mtime)
+    if not videos:
+        return jsonify({"error": "No video yet"}), 404
+    return send_from_directory(UPLOADS_DIR, videos[-1].relative_to(UPLOADS_DIR).as_posix())
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))
