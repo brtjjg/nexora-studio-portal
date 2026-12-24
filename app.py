@@ -1,6 +1,5 @@
 """Nexora Studio local production API. All content generation runs on this host."""
-from flask import Flask, request, jsonify, send_from_directory, abort
-from werkzeug.utils import safe_join
+from flask import Flask, request, jsonify, send_from_directory
 import os
 from pathlib import Path
 
@@ -15,7 +14,11 @@ def get_db():
     if not DATABASE_URL:
         raise RuntimeError("DATABASE_URL is not configured")
     import psycopg2
-    return psycopg2.connect(DATABASE_URL)
+    db = psycopg2.connect(DATABASE_URL)
+    schema = Path(__file__).parent / "database" / "schema.sql"
+    with db, db.cursor() as cur:
+        cur.execute(schema.read_text())
+    return db
 
 
 @app.get('/api/health')
@@ -42,9 +45,9 @@ def receive_lesson():
         return jsonify({"success": True, "project_id": project_id,
                         "status": "ready_for_review",
                         "message": "Video rendered locally and is awaiting admin approval."}), 201
-    except Exception as exc:
+    except Exception:
         app.logger.exception("Lesson production failed")
-        return jsonify({"error": "Production failed", "detail": str(exc)}), 500
+        return jsonify({"error": "Production failed"}), 500
     finally:
         if db is not None:
             db.close()
