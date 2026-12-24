@@ -173,21 +173,26 @@
     </div>
 
     <script>
-        // Same-origin deployment: Flask serves both this page and the API.
-        const API = '/api';
-        const PYTHON_BRAIN_URL = '';  // media URLs are already relative
+        // ---------------------------------------------------------------------
+        // Backend lives on Render; frontend is served from Vercel.
+        // Update RENDER_HOST only if your Render URL changes.
+        // ---------------------------------------------------------------------
+        const RENDER_HOST = 'https://nexora-api-sskg.onrender.com';
+        const API = `${RENDER_HOST}/api`;
+        const PYTHON_BRAIN_URL = RENDER_HOST;
 
         let pollInterval = null;
         let allProductions = [];
         let currentReviewId = null;
 
+        // Relative paths from the API (e.g. /uploads/videos/...) become absolute.
         function getFullVideoUrl(url) {
             if (!url) return '';
             if (url.startsWith('http')) return url;
             return `${PYTHON_BRAIN_URL}${url}`;
         }
 
-        // Initialize Google Auth + session check
+        // Initialize Google Auth + check for existing session
         window.onload = async function() {
             google.accounts.id.initialize({
                 client_id: "243689444748-tm3cu1e9jg9j3tf8i2h2f0cgnpgsr239.apps.googleusercontent.com",
@@ -198,7 +203,7 @@
                 { theme: "filled_blue", size: "large", width: "300" }
             );
 
-            // If a session cookie already exists, skip the login screen.
+            // If a session cookie already exists on Render, skip the login screen.
             try {
                 const me = await fetch(`${API}/auth/me`, { credentials: 'include' });
                 if (me.ok) {
